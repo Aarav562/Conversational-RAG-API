@@ -2,7 +2,6 @@ import asyncpg
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
-
 from app.booking import prepare_review, update_draft
 from app.booking_service import handle_booking_command
 from app.config import ServiceSettings
