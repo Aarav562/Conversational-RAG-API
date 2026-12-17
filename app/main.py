@@ -1,14 +1,44 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import FastAPI, Form, HTTPException, UploadFile, status
+import httpx
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile, status
 from pydantic import Field
 
-from app.chunking import ChunkSettings, fixed_size_chunks, paragraph_chunks
-from app.extraction import DocumentExtractionError, extract_text
+from app.chunking import ChunkSettings
+from app.config import ServiceSettings
+from app.database import create_database_engine
+from app.embeddings import EmbeddingClient, IngestionUnavailable
+from app.extraction import DocumentExtractionError
+from app.ingestion import DocumentIndexer
 from app.schemas import ChatRequest, ChatResponse, ChunkingStrategy, IngestionResponse
+from app.vector_store import VectorStore
 
-app = FastAPI(title="Conversational RAG API", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = ServiceSettings()
+    engine = create_database_engine(settings)
+    try:
+        async with httpx.AsyncClient(timeout=30) as http:
+            embeddings = EmbeddingClient(settings, http)
+            collection = (
+                f"{settings.qdrant_collection_prefix}_{embeddings.model_fingerprint}"
+            )
+            store = VectorStore(http, str(settings.qdrant_url), collection)
+            app.state.indexer = DocumentIndexer(engine, embeddings, store)
+            yield
+    finally:
+        await engine.dispose()
+
+
+app = FastAPI(title="Conversational RAG API", version="0.1.0", lifespan=lifespan)
+
+
+def get_indexer(request: Request) -> DocumentIndexer:
+    return request.app.state.indexer
 
 
 class IngestionForm(ChunkSettings):
@@ -21,21 +51,20 @@ class IngestionForm(ChunkSettings):
 
 @app.post(
     "/api/documents/ingest",
-    responses={501: {"description": "Document indexing is pending implementation."}},
+    responses={503: {"description": "An indexing dependency is unavailable."}},
 )
-def ingest_document(
+async def ingest_document(
     form: Annotated[IngestionForm, Form(media_type="multipart/form-data")],
+    indexer: Annotated[DocumentIndexer, Depends(get_indexer)],
 ) -> IngestionResponse:
     try:
-        text = extract_text(form.file.filename or "", form.file.file.read())
+        return await indexer.ingest(
+            form.file.filename or "", await form.file.read(), form.strategy, form
+        )
     except DocumentExtractionError as exc:
         raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
-    chunker = paragraph_chunks if form.strategy == "paragraph" else fixed_size_chunks
-    chunks = chunker(text, form)
-    raise HTTPException(
-        status.HTTP_501_NOT_IMPLEMENTED,
-        f"Prepared {len(chunks)} chunks using {form.strategy}. Document indexing is pending implementation.",
-    )
+    except IngestionUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
 
 
 @app.post(
@@ -43,4 +72,7 @@ def ingest_document(
     responses={501: {"description": "Conversational chat is pending implementation."}},
 )
 async def chat(request: ChatRequest) -> ChatResponse:
-    raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, "Conversational chat is pending implementation.")
+    raise HTTPException(
+        status.HTTP_501_NOT_IMPLEMENTED,
+        "Conversational chat is pending implementation.",
+    )

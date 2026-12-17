@@ -1,7 +1,29 @@
+from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
+
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.ingestion import DocumentIndexer
+from app.main import app, get_indexer
+
+
+@pytest.fixture
+def ingestion_client():
+    # Exercise the route, extraction and chunk selection without external services.
+    database = MagicMock()
+    connection = database.begin.return_value.__aenter__.return_value
+    connection.execute.return_value = MagicMock()
+    indexer = DocumentIndexer(
+        database, MagicMock(), MagicMock(url="http://test/collections/documents")
+    )
+    indexer._index_chunks = AsyncMock()
+    app.dependency_overrides[get_indexer] = lambda: indexer
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        del app.dependency_overrides[get_indexer]
 
 
 def test_openapi_exposes_two_task_operations():
@@ -21,14 +43,13 @@ def test_openapi_exposes_two_task_operations():
 
 
 @pytest.mark.parametrize("strategy", [None, "fixed_size", "paragraph", "unknown"])
-def test_ingestion_form_contract(strategy: str | None):
-    with TestClient(app) as client:
-        response = client.post(
-            "/api/documents/ingest",
-            files={"file": ("example.txt", b"example", "text/plain")},
-            data={"strategy": strategy} if strategy else {},
-        )
-    assert response.status_code == (422 if strategy == "unknown" else 501)
+def test_ingestion_form_contract(strategy: str | None, ingestion_client):
+    response = ingestion_client.post(
+        "/api/documents/ingest",
+        files={"file": ("example.txt", b"example", "text/plain")},
+        data={"strategy": strategy} if strategy else {},
+    )
+    assert response.status_code == (422 if strategy == "unknown" else 200)
 
 
 @pytest.mark.parametrize(
@@ -40,16 +61,21 @@ def test_ingestion_form_contract(strategy: str | None):
     ],
 )
 def test_ingestion_runs_selected_strategy(
-    selection: dict[str, str], strategy: str, count: int
+    selection: dict[str, str], strategy: str, count: int, ingestion_client
 ):
-    with TestClient(app) as client:
-        response = client.post(
-            "/api/documents/ingest",
-            files={"file": ("guide.txt", b"abc\n\ndef\n\nghi", "text/plain")},
-            data={"chunk_size": "7", "overlap": "0", **selection},
-        )
-    assert response.status_code == 501
-    assert f"Prepared {count} chunks using {strategy}." in response.json()["detail"]
+    response = ingestion_client.post(
+        "/api/documents/ingest",
+        files={"file": ("guide.txt", b"abc\n\ndef\n\nghi", "text/plain")},
+        data={"chunk_size": "7", "overlap": "0", **selection},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body == {
+        "document_id": str(UUID(body["document_id"])),
+        "status": "indexed",
+        "strategy": strategy,
+        "chunk_count": count,
+    }
 
 
 @pytest.mark.parametrize(
@@ -87,5 +113,7 @@ def test_ingestion_returns_extraction_error():
 )
 def test_chat_request_contract(session_id: str, message: str, expected_status: int):
     with TestClient(app) as client:
-        response = client.post("/api/v1/chat", json={"session_id": session_id, "message": message})
+        response = client.post(
+            "/api/chat", json={"session_id": session_id, "message": message}
+        )
     assert response.status_code == expected_status
