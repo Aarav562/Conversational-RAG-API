@@ -9,21 +9,11 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.config import ServiceSettings
+from app.database import connect_postgres
 
 
 async def check_postgres(settings: ServiceSettings) -> None:
-    if settings.database_url:
-        connection = await asyncpg.connect(settings.database_url.get_secret_value())
-    elif settings.postgres_password:
-        connection = await asyncpg.connect(
-            host="localhost",
-            port=settings.postgres_port,
-            user=settings.postgres_user,
-            database=settings.postgres_db,
-            password=settings.postgres_password.get_secret_value(),
-        )
-    else:
-        raise ValueError("Missing PostgreSQL configuration")
+    connection = await connect_postgres(settings)
     try:
         await connection.fetchval("SELECT 1")
     finally:
