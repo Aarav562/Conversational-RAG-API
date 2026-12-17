@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.chunking import ChunkSettings, fixed_size_chunks
+from app.chunking import ChunkSettings, fixed_size_chunks, paragraph_chunks
 
 
 @pytest.mark.parametrize(
@@ -30,3 +30,19 @@ def test_character_windows(text: str, size: int, overlap: int, expected: list[st
 def test_invalid_chunk_settings(size: int, overlap: int):
     with pytest.raises(ValidationError):
         ChunkSettings(chunk_size=size, overlap=overlap)
+
+
+@pytest.mark.parametrize(
+    ("text", "size", "overlap", "expected"),
+    [
+        (" \n\t\n ", 4, 1, []),
+        ("ab\ncd", 5, 1, ["ab\ncd"]),
+        ("ab\r\n \t\r\n\r\ncd\n\nef", 6, 1, ["ab\n\ncd", "ef"]),
+        ("ab\n\ncd", 5, 0, ["ab", "cd"]),
+        ("aa\n\nabcdefgh\n\nbb\n\nc", 5, 2, ["aa", "abcde", "defgh", "bb\n\nc"]),
+        ("abcde\n\nfghij", 3, 0, ["abc", "de", "fgh", "ij"]),
+    ],
+)
+def test_paragraph_chunks(text: str, size: int, overlap: int, expected: list[str]):
+    settings = ChunkSettings(chunk_size=size, overlap=overlap)
+    assert paragraph_chunks(text, settings) == expected

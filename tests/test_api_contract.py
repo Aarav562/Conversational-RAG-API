@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+
 from app.main import app
 
 
@@ -28,6 +29,56 @@ def test_ingestion_form_contract(strategy: str | None):
             data={"strategy": strategy} if strategy else {},
         )
     assert response.status_code == (422 if strategy == "unknown" else 501)
+
+
+@pytest.mark.parametrize(
+    ("selection", "strategy", "count"),
+    [
+        ({}, "fixed_size", 2),
+        ({"strategy": "fixed_size"}, "fixed_size", 2),
+        ({"strategy": "paragraph"}, "paragraph", 3),
+    ],
+)
+def test_ingestion_runs_selected_strategy(
+    selection: dict[str, str], strategy: str, count: int
+):
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/documents/ingest",
+            files={"file": ("guide.txt", b"abc\n\ndef\n\nghi", "text/plain")},
+            data={"chunk_size": "7", "overlap": "0", **selection},
+        )
+    assert response.status_code == 501
+    assert f"Prepared {count} chunks using {strategy}." in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"chunk_size": "0"},
+        {"overlap": "-1"},
+        {"chunk_size": "4", "overlap": "4"},
+        {"chunk_size": "invalid"},
+    ],
+)
+def test_ingestion_rejects_invalid_chunk_settings(settings: dict[str, str]):
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/documents/ingest",
+            files={"file": ("guide.txt", b"abc", "text/plain")},
+            data=settings,
+        )
+    assert response.status_code == 422
+
+
+def test_ingestion_returns_extraction_error():
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/documents/ingest",
+            files={"file": ("empty.pdf", b"", "application/pdf")},
+        )
+    assert response.status_code == 422
+    assert "empty" in response.json()["detail"]
 
 
 @pytest.mark.parametrize(
