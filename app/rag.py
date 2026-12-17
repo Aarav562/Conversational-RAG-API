@@ -3,6 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.booking import collection_reply, update_draft
 from app.config import ServiceSettings
 from app.embeddings import EmbeddingClient
 from app.errors import DependencyUnavailable
@@ -33,18 +34,29 @@ class DocumentQA:
     async def answer(self, request: ChatRequest) -> ChatResponse:
         history = await self.memory.read(request.session_id)
         question = request.message
-        if history.turns:
-            question = await self.generator.rewrite(request.message, history.turns)
-        response = await self._answer_question(question)
+        draft = history.booking
+        decision = await self.generator.booking_intent(
+            question, draft, history.turns[-1] if history.turns else None
+        )
+        if decision.intent == "booking":
+            draft = update_draft(draft, decision.fields, question)
+            response = collection_reply(draft)
+        else:
+            documents = [turn for turn in history.turns if turn.kind == "document"]
+            if documents:
+                question = await self.generator.rewrite(request.message, documents)
+            response = await self._answer_question(question)
         await self.memory.append(
             request.session_id,
             history,
             ChatTurn(
+                kind=decision.intent,
                 message=request.message,
                 standalone_question=question,
                 answer=response.answer,
                 sources=response.sources,
             ),
+            booking=draft,
         )
         return response
 

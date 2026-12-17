@@ -50,7 +50,17 @@ def ask(monkeypatch):
         ]
         if database_failure:
             execute.side_effect = OSError("private details")
-        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+        def model_or_store(request):
+            if request.url.path.endswith("/chat/completions"):
+                prompt = json.loads(
+                    json.loads(request.content)["messages"][1]["content"]
+                )
+                if "pending_booking" in prompt:
+                    return completion('{"intent":"document","fields":{}}')
+            return handler(request)
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(model_or_store))
         embeddings = EmbeddingClient(settings, http)
         store = VectorStore(http, "https://qdrant.example", "documents")
         if memory is None:

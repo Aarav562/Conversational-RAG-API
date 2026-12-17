@@ -57,6 +57,19 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
     def provider(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/chat/completions"):
             prompt = json.loads(json.loads(request.content)["messages"][1]["content"])
+            if "pending_booking" in prompt:
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": '{"intent":"document","fields":{}}'
+                                }
+                            }
+                        ]
+                    },
+                )
             if "history" in prompt:
                 assert prompt["message"] == followup
                 assert [turn["message"] for turn in prompt["history"]] == [

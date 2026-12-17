@@ -1,15 +1,18 @@
 from dataclasses import dataclass
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from app.booking import BookingDraft
 from app.errors import DependencyUnavailable
 from app.schemas import Source
 
 
 class ChatTurn(BaseModel):
+    kind: Literal["document", "booking"] = "document"
     message: str
     standalone_question: str
     answer: str
@@ -23,6 +26,7 @@ _TURNS = TypeAdapter(list[ChatTurn])
 class History:
     revision: bytes | None
     turns: list[ChatTurn]
+    booking: BookingDraft | None = None
 
 
 class SessionConflict(RuntimeError):
@@ -35,6 +39,11 @@ local revision = redis.call('HGET', KEYS[1], 'revision') or ''
 if revision == ARGV[2] then return 1 end
 if revision ~= ARGV[1] then return 0 end
 redis.call('HSET', KEYS[1], 'revision', ARGV[2], 'turns', ARGV[3])
+if ARGV[5] ~= '' then
+    redis.call('HSET', KEYS[1], 'booking', ARGV[5])
+else
+    redis.call('HDEL', KEYS[1], 'booking')
+end
 redis.call('EXPIRE', KEYS[1], ARGV[4])
 return 1
 """
@@ -48,16 +57,22 @@ class ConversationMemory:
 
     async def read(self, session_id: str) -> History:
         try:
-            revision, raw = await self.redis.hmget(
-                f"rag:history:{session_id}", "revision", "turns"
+            revision, raw, booking = await self.redis.hmget(
+                f"rag:history:{session_id}", "revision", "turns", "booking"
             )
-            if revision is None and raw is None:
+            if revision is None and raw is None and booking is None:
                 return History(None, [])
             if revision is None or raw is None:
                 raise DependencyUnavailable(
                     "The stored conversation history is incomplete."
                 )
-            return History(revision, _TURNS.validate_json(raw)[-self.max_turns :])
+            return History(
+                revision,
+                _TURNS.validate_json(raw)[-self.max_turns :],
+                BookingDraft.model_validate_json(booking)
+                if booking is not None
+                else None,
+            )
         except ValidationError as exc:
             raise DependencyUnavailable(
                 "The stored conversation history is unreadable."
@@ -67,8 +82,16 @@ class ConversationMemory:
                 "Could not read conversation history from Redis."
             ) from exc
 
-    async def append(self, session_id: str, history: History, turn: ChatTurn) -> None:
+    async def append(
+        self,
+        session_id: str,
+        history: History,
+        turn: ChatTurn,
+        *,
+        booking: BookingDraft | None = None,
+    ) -> None:
         turns = [*history.turns, turn][-self.max_turns :]
+        draft = booking if booking is not None else history.booking
         try:
             saved = await self.redis.eval(
                 _SAVE,
@@ -78,6 +101,7 @@ class ConversationMemory:
                 uuid4().hex,
                 _TURNS.dump_json(turns),
                 self.ttl_seconds,
+                draft.model_dump_json() if draft is not None else "",
             )
         except (RedisError, OSError) as exc:
             raise DependencyUnavailable(
