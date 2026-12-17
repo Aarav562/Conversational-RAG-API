@@ -1,14 +1,63 @@
 from uuid import UUID, uuid5
 
 import httpx
+from pydantic import BaseModel
 
 from app.embeddings import IngestionUnavailable
+from app.errors import DependencyUnavailable
+from app.schemas import NonEmptyText, Source
+
+
+class RetrievedChunk(Source):
+    text: NonEmptyText
+
+
+class _Hit(BaseModel):
+    payload: RetrievedChunk
+
+
+class _QueryResult(BaseModel):
+    points: list[_Hit]
 
 
 class VectorStore:
     def __init__(self, http: httpx.AsyncClient, url: str, collection: str) -> None:
         self.http = http
         self.url = f"{url.rstrip('/')}/collections/{collection}"
+
+    async def search(
+        self, vector: list[float], limit: int, min_score: float, offset: int = 0
+    ) -> list[RetrievedChunk]:
+        try:
+            response = await self.http.post(
+                self.url + "/points/query",
+                json={
+                    "query": vector,
+                    "limit": limit,
+                    "offset": offset,
+                    "score_threshold": min_score,
+                    "with_payload": True,
+                    "with_vector": False,
+                },
+            )
+            if response.status_code == 404:
+                # Collections are created on the first upload for each embedding model.
+                error = response.json()["status"]["error"]
+                if (
+                    isinstance(error, str)
+                    and "collection" in error.lower()
+                    and (
+                        "doesn't exist" in error.lower() or "not found" in error.lower()
+                    )
+                ):
+                    return []
+            response.raise_for_status()
+            result = _QueryResult.model_validate(response.json()["result"])
+            return [point.payload for point in result.points]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise DependencyUnavailable(
+                "Could not retrieve document chunks from Qdrant."
+            ) from exc
 
     async def ensure_collection(self, dimensions: int) -> None:
         try:

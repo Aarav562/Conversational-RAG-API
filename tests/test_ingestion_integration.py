@@ -13,9 +13,11 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from app.config import ServiceSettings
 from app.database import create_database_engine, initialize_schema
 from app.embeddings import EmbeddingClient
+from app.generation import NO_EVIDENCE, AnswerGenerator
 from app.ingestion import DocumentIndexer
-from app.main import app, get_indexer
+from app.main import app, get_document_qa, get_indexer
 from app.models import Document
+from app.rag import DocumentQA
 from app.vector_store import VectorStore
 
 
@@ -32,6 +34,8 @@ def test_upload_rollback_retry_and_concurrent_replay(monkeypatch):
         qdrant_url=qdrant,
         model_base_url="https://provider.example/v1",
         embedding_model="fixture",
+        chat_model="fixture-chat",
+        rag_min_score=0.9,
     )
     asyncio.run(verify_upload(settings, monkeypatch))
 
@@ -42,8 +46,21 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
     isolated = engine.execution_options(schema_translate_map={None: name})
     batch_sizes = []
 
-    def embed(request: httpx.Request) -> httpx.Response:
+    def provider(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chat/completions"):
+            prompt = json.loads(json.loads(request.content)["messages"][1]["content"])
+            assert prompt["excerpts"] == [{"number": 1, "text": "b"}]
+            answer = json.dumps(
+                {"answer": "The matching character is b.", "sources": [1]}
+            )
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": answer}}]}
+            )
         texts = json.loads(request.content)["input"]
+        if texts == ["Which character matches b?"]:
+            return httpx.Response(
+                200, json={"data": [{"index": 0, "embedding": [0, 1]}]}
+            )
         batch_sizes.append(len(texts))
         if len(batch_sizes) == 2:
             return httpx.Response(503)
@@ -51,17 +68,23 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
             200,
             json={
                 "data": [
-                    {"index": i, "embedding": [1.0, 0.0]} for i in range(len(texts))
+                    {"index": i, "embedding": [0.0, 1.0] if text == "b" else [1.0, 0.0]}
+                    for i, text in enumerate(texts)
                 ]
             },
         )
 
     async with httpx.AsyncClient(
-        mounts={"https://provider.example": httpx.MockTransport(embed)}
+        mounts={"https://provider.example": httpx.MockTransport(provider)}
     ) as http:
         store = VectorStore(http, str(settings.qdrant_url), name)
-        indexer = DocumentIndexer(isolated, EmbeddingClient(settings, http), store)
+        embeddings = EmbeddingClient(settings, http)
+        indexer = DocumentIndexer(isolated, embeddings, store)
         monkeypatch.setitem(app.dependency_overrides, get_indexer, lambda: indexer)
+        qa = DocumentQA(
+            isolated, embeddings, store, AnswerGenerator(settings, http), settings
+        )
+        monkeypatch.setitem(app.dependency_overrides, get_document_qa, lambda: qa)
         try:
             async with engine.begin() as connection:
                 await connection.execute(CreateSchema(name))
@@ -77,6 +100,14 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
                         data={"chunk_size": "1", "overlap": "0"},
                     )
 
+                question = {
+                    "session_id": "demo",
+                    "message": "Which character matches b?",
+                }
+                empty = await api.post("/api/chat", json=question)
+                assert (
+                    empty.status_code == 200 and empty.json()["answer"] == NO_EVIDENCE
+                )
                 failed = await upload()
                 assert failed.status_code == 503
                 async with isolated.connect() as connection:
@@ -97,6 +128,16 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
                 body = first.json()
                 assert body["chunk_count"] == 65 and body["status"] == "indexed"
                 assert batch_sizes == [64, 1, 64, 1]
+                answer = await api.post("/api/chat", json=question)
+                assert answer.status_code == 200
+                assert answer.json()["answer"] == "The matching character is b."
+                assert answer.json()["sources"] == [
+                    {
+                        "document_id": body["document_id"],
+                        "filename": "guide.txt",
+                        "chunk_index": 64,
+                    }
+                ]
 
             async with isolated.connect() as connection:
                 doc = (await connection.execute(select(Document.__table__))).one()
@@ -116,7 +157,7 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
             )
             assert len(points) == 65
             for i, point in enumerate(points):
-                assert point["vector"] == [1.0, 0.0]
+                assert point["vector"] == ([1.0, 0.0] if i < 64 else [0.0, 1.0])
                 assert point["payload"] == {
                     "chunk_index": i,
                     "filename": "guide.txt",

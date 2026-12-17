@@ -11,8 +11,11 @@ from app.chunking import ChunkSettings
 from app.config import ServiceSettings
 from app.database import create_database_engine
 from app.embeddings import EmbeddingClient, IngestionUnavailable
+from app.errors import DependencyUnavailable
 from app.extraction import DocumentExtractionError
+from app.generation import AnswerGenerator
 from app.ingestion import DocumentIndexer
+from app.rag import DocumentQA
 from app.schemas import ChatRequest, ChatResponse, ChunkingStrategy, IngestionResponse
 from app.vector_store import VectorStore
 
@@ -29,6 +32,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
             store = VectorStore(http, str(settings.qdrant_url), collection)
             app.state.indexer = DocumentIndexer(engine, embeddings, store)
+            app.state.document_qa = DocumentQA(
+                engine, embeddings, store, AnswerGenerator(settings, http), settings
+            )
             yield
     finally:
         await engine.dispose()
@@ -39,6 +45,10 @@ app = FastAPI(title="Conversational RAG API", version="0.1.0", lifespan=lifespan
 
 def get_indexer(request: Request) -> DocumentIndexer:
     return request.app.state.indexer
+
+
+def get_document_qa(request: Request) -> DocumentQA:
+    return request.app.state.document_qa
 
 
 class IngestionForm(ChunkSettings):
@@ -69,10 +79,14 @@ async def ingest_document(
 
 @app.post(
     "/api/chat",
-    responses={501: {"description": "Conversational chat is pending implementation."}},
+    responses={
+        503: {"description": "A retrieval or generation dependency is unavailable."}
+    },
 )
-async def chat(request: ChatRequest) -> ChatResponse:
-    raise HTTPException(
-        status.HTTP_501_NOT_IMPLEMENTED,
-        "Conversational chat is pending implementation.",
-    )
+async def chat(
+    request: ChatRequest, qa: Annotated[DocumentQA, Depends(get_document_qa)]
+) -> ChatResponse:
+    try:
+        return await qa.answer(request.message)
+    except DependencyUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc

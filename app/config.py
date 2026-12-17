@@ -20,3 +20,6 @@ class ServiceSettings(BaseSettings):
     model_base_url: AnyHttpUrl | None = None
     model_api_key: SecretStr | None = None
     embedding_model: str = ""
+    chat_model: str = ""
+    rag_top_k: int = Field(default=4, ge=1, le=20)
+    rag_min_score: float = Field(default=0.3, ge=-1, le=1)

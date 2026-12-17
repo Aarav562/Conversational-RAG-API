@@ -5,14 +5,16 @@ import httpx
 from pydantic import BaseModel, Field, FiniteFloat, ValidationError
 
 from app.config import ServiceSettings
+from app.errors import DependencyUnavailable
 
 
-class IngestionUnavailable(RuntimeError):
+class IngestionUnavailable(DependencyUnavailable):
     """A dependency could not finish indexing. Messages are safe to return to the caller."""
 
 
 class _Embedding(BaseModel):
-    index: int = Field(ge=0)
+    # Some compatible providers omit the zero-valued index from their JSON.
+    index: int = Field(default=0, ge=0)
     embedding: list[FiniteFloat] = Field(min_length=1)
 
 

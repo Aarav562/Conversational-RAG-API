@@ -5,7 +5,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.ingestion import DocumentIndexer
-from app.main import app, get_indexer
+from app.main import app, get_document_qa, get_indexer
+from app.schemas import ChatResponse
 
 
 @pytest.fixture
@@ -109,9 +110,14 @@ def test_ingestion_returns_extraction_error():
 
 @pytest.mark.parametrize(
     ("session_id", "message", "expected_status"),
-    [("example", "Hello", 501), (" ", "Hello", 422), ("example", " ", 422)],
+    [("example", "Hello", 200), (" ", "Hello", 422), ("example", " ", 422)],
 )
-def test_chat_request_contract(session_id: str, message: str, expected_status: int):
+def test_chat_request_contract(
+    session_id: str, message: str, expected_status: int, monkeypatch
+):
+    qa = AsyncMock()
+    qa.answer.return_value = ChatResponse(answer="Example answer")
+    monkeypatch.setitem(app.dependency_overrides, get_document_qa, lambda: qa)
     with TestClient(app) as client:
         response = client.post(
             "/api/chat", json={"session_id": session_id, "message": message}

@@ -22,7 +22,8 @@ def provider_settings() -> ServiceSettings:
     )
 
 
-def test_embedding_client_matches_vectors_to_inputs():
+@pytest.mark.parametrize("zero_index", [{"index": 0}, {}])
+def test_embedding_client_matches_vectors_to_inputs(zero_index):
     def respond(request: httpx.Request):
         assert request.url.path == "/v1/embeddings"
         assert json.loads(request.content) == {
@@ -35,7 +36,7 @@ def test_embedding_client_matches_vectors_to_inputs():
             json={
                 "data": [
                     {"index": 1, "embedding": [0, 1]},
-                    {"index": 0, "embedding": [1, 0]},
+                    {**zero_index, "embedding": [1, 0]},
                 ]
             },
         )
