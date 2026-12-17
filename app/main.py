@@ -1,7 +1,5 @@
 from typing import Annotated
-
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
-
 from app.schemas import ChatRequest, ChatResponse, ChunkingStrategy, IngestionResponse
 
 
@@ -9,7 +7,7 @@ app = FastAPI(title="Conversational RAG API", version="0.1.0")
 
 
 @app.post(
-    "/api/v1/documents/ingest",
+    "/api/documents/ingest",
     responses={501: {"description": "Document ingestion is pending implementation."}},
 )
 async def ingest_document(
@@ -20,7 +18,7 @@ async def ingest_document(
 
 
 @app.post(
-    "/api/v1/chat",
+    "/api/chat",
     responses={501: {"description": "Conversational chat is pending implementation."}},
 )
 async def chat(request: ChatRequest) -> ChatResponse:

@@ -6,12 +6,12 @@ from app.main import app
 def test_openapi_exposes_two_task_operations():
     paths = app.openapi()["paths"]
     assert {path: set(operations) for path, operations in paths.items()} == {
-        "/api/v1/documents/ingest": {"post"},
-        "/api/v1/chat": {"post"},
+        "/api/documents/ingest": {"post"},
+        "/api/chat": {"post"},
     }
     for path, media_type, response_model in [
-        ("/api/v1/documents/ingest", "multipart/form-data", "IngestionResponse"),
-        ("/api/v1/chat", "application/json", "ChatResponse"),
+        ("/api/documents/ingest", "multipart/form-data", "IngestionResponse"),
+        ("/api/chat", "application/json", "ChatResponse"),
     ]:
         operation = paths[path]["post"]
         assert media_type in operation["requestBody"]["content"]
@@ -23,7 +23,7 @@ def test_openapi_exposes_two_task_operations():
 def test_ingestion_form_contract(strategy: str | None):
     with TestClient(app) as client:
         response = client.post(
-            "/api/v1/documents/ingest",
+            "/api/documents/ingest",
             files={"file": ("example.txt", b"example", "text/plain")},
             data={"strategy": strategy} if strategy else {},
         )

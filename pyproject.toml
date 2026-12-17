@@ -8,14 +8,18 @@ version = "0.1.0"
 description = "FastAPI service for document ingestion and conversational interview booking"
 requires-python = ">=3.11"
 dependencies = [
+    "asyncpg>=0.29,<1",
     "fastapi>=0.115,<1",
+    "httpx>=0.27,<1",
     "pydantic>=2.7,<3",
+    "pydantic-settings>=2.2,<3",
     "python-multipart>=0.0.20,<1",
+    "redis>=5,<9",
     "uvicorn>=0.30,<1",
 ]
 
 [project.optional-dependencies]
-test = ["httpx>=0.27,<1", "pytest>=8,<10"]
+test = ["pytest>=8,<10"]
 
 [tool.setuptools]
 packages = ["app"]
