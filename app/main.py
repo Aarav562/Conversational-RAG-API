@@ -6,6 +6,7 @@ from typing import Annotated
 import httpx
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile, status
 from pydantic import Field
+from redis.asyncio import Redis
 
 from app.chunking import ChunkSettings
 from app.config import ServiceSettings
@@ -15,6 +16,7 @@ from app.errors import DependencyUnavailable
 from app.extraction import DocumentExtractionError
 from app.generation import AnswerGenerator
 from app.ingestion import DocumentIndexer
+from app.memory import ConversationMemory, SessionConflict
 from app.rag import DocumentQA
 from app.schemas import ChatRequest, ChatResponse, ChunkingStrategy, IngestionResponse
 from app.vector_store import VectorStore
@@ -25,7 +27,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = ServiceSettings()
     engine = create_database_engine(settings)
     try:
-        async with httpx.AsyncClient(timeout=30) as http:
+        async with (
+            httpx.AsyncClient(timeout=30) as http,
+            Redis.from_url(
+                settings.redis_url.get_secret_value(),
+                socket_connect_timeout=3,
+                socket_timeout=3,
+            ) as redis,
+        ):
             embeddings = EmbeddingClient(settings, http)
             collection = (
                 f"{settings.qdrant_collection_prefix}_{embeddings.model_fingerprint}"
@@ -33,7 +42,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             store = VectorStore(http, str(settings.qdrant_url), collection)
             app.state.indexer = DocumentIndexer(engine, embeddings, store)
             app.state.document_qa = DocumentQA(
-                engine, embeddings, store, AnswerGenerator(settings, http), settings
+                engine,
+                embeddings,
+                store,
+                AnswerGenerator(settings, http),
+                settings,
+                ConversationMemory(
+                    redis,
+                    settings.chat_history_turns,
+                    settings.chat_history_ttl_seconds,
+                ),
             )
             yield
     finally:
@@ -80,13 +98,18 @@ async def ingest_document(
 @app.post(
     "/api/chat",
     responses={
-        503: {"description": "A retrieval or generation dependency is unavailable."}
+        409: {
+            "description": "Another request changed this session. Retry the message."
+        },
+        503: {"description": "A chat dependency is unavailable."},
     },
 )
 async def chat(
     request: ChatRequest, qa: Annotated[DocumentQA, Depends(get_document_qa)]
 ) -> ChatResponse:
     try:
-        return await qa.answer(request.message)
+        return await qa.answer(request)
+    except SessionConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except DependencyUnavailable as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc

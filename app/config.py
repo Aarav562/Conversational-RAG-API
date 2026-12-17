@@ -13,6 +13,8 @@ class ServiceSettings(BaseSettings):
     postgres_password: SecretStr | None = None
     database_url: SecretStr | None = None
     redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
+    chat_history_turns: int = Field(default=8, ge=1)
+    chat_history_ttl_seconds: int = Field(default=86400, ge=1)
     qdrant_url: AnyHttpUrl = AnyHttpUrl("http://localhost:6333")
     qdrant_collection_prefix: str = Field(
         default="documents", pattern=r"^[a-zA-Z0-9_-]{1,80}$"

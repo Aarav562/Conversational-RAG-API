@@ -1,4 +1,4 @@
-"""Run with TEST_DATABASE_URL and TEST_QDRANT_URL; uses a temporary schema and collection."""
+"""Run against TEST_DATABASE_URL, TEST_QDRANT_URL and TEST_REDIS_URL with isolated test data."""
 
 import asyncio
 import json
@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -16,6 +17,7 @@ from app.embeddings import EmbeddingClient
 from app.generation import NO_EVIDENCE, AnswerGenerator
 from app.ingestion import DocumentIndexer
 from app.main import app, get_document_qa, get_indexer
+from app.memory import ConversationMemory
 from app.models import Document
 from app.rag import DocumentQA
 from app.vector_store import VectorStore
@@ -24,14 +26,16 @@ from app.vector_store import VectorStore
 def test_upload_rollback_retry_and_concurrent_replay(monkeypatch):
     db_url = os.getenv("TEST_DATABASE_URL")
     qdrant = os.getenv("TEST_QDRANT_URL")
-    if not db_url or not qdrant:
+    redis_url = os.getenv("TEST_REDIS_URL")
+    if not db_url or not qdrant or not redis_url:
         pytest.skip(
-            "Set TEST_DATABASE_URL and TEST_QDRANT_URL for the live ingestion test."
+            "Set TEST_DATABASE_URL, TEST_QDRANT_URL and TEST_REDIS_URL for the live integration test."
         )
     settings = ServiceSettings(
         _env_file=None,
         database_url=db_url,
         qdrant_url=qdrant,
+        redis_url=redis_url,
         model_base_url="https://provider.example/v1",
         embedding_model="fixture",
         chat_model="fixture-chat",
@@ -45,10 +49,34 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
     engine = create_database_engine(settings)
     isolated = engine.execution_options(schema_translate_map={None: name})
     batch_sizes = []
+    first_question = "Which character matches b?"
+    followup = "Where did you find it?"
+    standalone = "Which source contains the matching character b?"
+    queries = []
 
     def provider(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/chat/completions"):
             prompt = json.loads(json.loads(request.content)["messages"][1]["content"])
+            if "history" in prompt:
+                assert prompt["message"] == followup
+                assert [turn["message"] for turn in prompt["history"]] == [
+                    first_question
+                ]
+                assert prompt["history"][0]["answer"] == "The matching character is b."
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {"standalone_question": standalone}
+                                    )
+                                }
+                            }
+                        ]
+                    },
+                )
             assert prompt["excerpts"] == [{"number": 1, "text": "b"}]
             answer = json.dumps(
                 {"answer": "The matching character is b.", "sources": [1]}
@@ -57,9 +85,18 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
                 200, json={"choices": [{"message": {"content": answer}}]}
             )
         texts = json.loads(request.content)["input"]
-        if texts == ["Which character matches b?"]:
+        if texts in ([first_question], [standalone], [followup]):
+            queries.append(texts[0])
             return httpx.Response(
-                200, json={"data": [{"index": 0, "embedding": [0, 1]}]}
+                200,
+                json={
+                    "data": [
+                        {
+                            "index": 0,
+                            "embedding": [-1, -1] if texts == [followup] else [0, 1],
+                        }
+                    ]
+                },
             )
         batch_sizes.append(len(texts))
         if len(batch_sizes) == 2:
@@ -74,15 +111,24 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
             },
         )
 
-    async with httpx.AsyncClient(
-        mounts={"https://provider.example": httpx.MockTransport(provider)}
-    ) as http:
+    async with (
+        httpx.AsyncClient(
+            mounts={"https://provider.example": httpx.MockTransport(provider)}
+        ) as http,
+        Redis.from_url(settings.redis_url.get_secret_value()) as redis,
+    ):
         store = VectorStore(http, str(settings.qdrant_url), name)
         embeddings = EmbeddingClient(settings, http)
         indexer = DocumentIndexer(isolated, embeddings, store)
         monkeypatch.setitem(app.dependency_overrides, get_indexer, lambda: indexer)
+        memory = ConversationMemory(redis, max_turns=8, ttl_seconds=600)
         qa = DocumentQA(
-            isolated, embeddings, store, AnswerGenerator(settings, http), settings
+            isolated,
+            embeddings,
+            store,
+            AnswerGenerator(settings, http),
+            settings,
+            memory,
         )
         monkeypatch.setitem(app.dependency_overrides, get_document_qa, lambda: qa)
         try:
@@ -101,10 +147,12 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
                     )
 
                 question = {
-                    "session_id": "demo",
-                    "message": "Which character matches b?",
+                    "session_id": name,
+                    "message": first_question,
                 }
-                empty = await api.post("/api/chat", json=question)
+                empty = await api.post(
+                    "/api/chat", json={**question, "session_id": name + "_empty"}
+                )
                 assert (
                     empty.status_code == 200 and empty.json()["answer"] == NO_EVIDENCE
                 )
@@ -138,6 +186,24 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
                         "chunk_index": 64,
                     }
                 ]
+                contextual = await api.post(
+                    "/api/chat", json={"session_id": name, "message": followup}
+                )
+                independent = await api.post(
+                    "/api/chat",
+                    json={"session_id": name + "_other", "message": followup},
+                )
+                assert contextual.status_code == independent.status_code == 200
+                assert contextual.json()["sources"] == answer.json()["sources"]
+                assert independent.json()["answer"] == NO_EVIDENCE
+                assert queries == [first_question, first_question, standalone, followup]
+                assert [t.message for t in (await memory.read(name)).turns] == [
+                    first_question,
+                    followup,
+                ]
+                assert [
+                    t.message for t in (await memory.read(name + "_other")).turns
+                ] == [followup]
 
             async with isolated.connect() as connection:
                 doc = (await connection.execute(select(Document.__table__))).one()
@@ -166,6 +232,12 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
                 }
         finally:
             try:
+                await redis.delete(
+                    *(
+                        f"rag:history:{name}{suffix}"
+                        for suffix in ("", "_empty", "_other")
+                    )
+                )
                 await http.delete(store.url)
             finally:
                 try:

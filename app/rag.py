@@ -7,8 +7,9 @@ from app.config import ServiceSettings
 from app.embeddings import EmbeddingClient
 from app.errors import DependencyUnavailable
 from app.generation import NO_EVIDENCE, AnswerGenerator
+from app.memory import ChatTurn, ConversationMemory
 from app.models import Document
-from app.schemas import ChatResponse
+from app.schemas import ChatRequest, ChatResponse
 from app.vector_store import RetrievedChunk, VectorStore
 
 
@@ -20,14 +21,34 @@ class DocumentQA:
         store: VectorStore,
         generator: AnswerGenerator,
         settings: ServiceSettings,
+        memory: ConversationMemory,
     ) -> None:
         self.database = database
         self.embeddings = embeddings
         self.store = store
         self.generator = generator
         self.settings = settings
+        self.memory = memory
 
-    async def answer(self, question: str) -> ChatResponse:
+    async def answer(self, request: ChatRequest) -> ChatResponse:
+        history = await self.memory.read(request.session_id)
+        question = request.message
+        if history.turns:
+            question = await self.generator.rewrite(request.message, history.turns)
+        response = await self._answer_question(question)
+        await self.memory.append(
+            request.session_id,
+            history,
+            ChatTurn(
+                message=request.message,
+                standalone_question=question,
+                answer=response.answer,
+                sources=response.sources,
+            ),
+        )
+        return response
+
+    async def _answer_question(self, question: str) -> ChatResponse:
         (vector,) = await self.embeddings.embed([question])
         limit = self.settings.rag_top_k
         chunks: list[RetrievedChunk] = []
