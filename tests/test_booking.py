@@ -8,7 +8,7 @@ import httpx
 import pytest
 from redis.asyncio import Redis
 
-from app.booking import BookingDraft, BookingFields, collection_reply, update_draft
+from app.booking import BookingDraft, BookingFields, prepare_review, update_draft
 from app.config import ServiceSettings
 from app.embeddings import EmbeddingClient
 from app.generation import AnswerGenerator
@@ -34,7 +34,7 @@ def test_only_user_supplied_values_update_the_draft():
 @pytest.mark.parametrize("tz", [None, "IST", "cst"])
 def test_timezone_clarification_preserves_local_time(tz):
     draft = BookingDraft(interview_date="next Friday", interview_time="4", timezone=tz)
-    reply = collection_reply(draft)
+    _, reply = prepare_review(draft)
     assert reply.booking_status == "collecting" and "UTC offset" in reply.answer
     assert (draft.interview_date, draft.interview_time) == ("next Friday", "4")
 
@@ -183,15 +183,14 @@ async def verify_booking(url, monkeypatch):
                 reply = await send(correct)
                 assert (
                     reply.status_code == 200
-                    and reply.json()["booking_status"] == "collecting"
+                    and reply.json()["booking_status"] == "awaiting_confirmation"
                 )
                 assert all(
                     value in reply.json()["answer"]
                     for value in (
                         "Ada Lane",
                         "ada.new@example.org",
-                        "4 PM",
-                        "Next Friday",
+                        "16:00",
                         "UTC+05:30",
                     )
                 )

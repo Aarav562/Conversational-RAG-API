@@ -4,7 +4,7 @@ from typing import TypeVar
 import httpx
 from pydantic import BaseModel, StrictInt
 
-from app.booking import BookingDraft, BookingIntent
+from app.booking import BookingDraft, BookingFields, BookingIntent
 from app.config import ServiceSettings
 from app.errors import DependencyUnavailable
 from app.memory import ChatTurn
@@ -126,7 +126,11 @@ class AnswerGenerator:
             BOOKING_PROMPT,
             {
                 "message": message,
-                "pending_booking": draft.model_dump(exclude={"id"}) if draft else None,
+                "pending_booking": draft.model_dump(
+                    include=set(BookingFields.model_fields)
+                )
+                if draft
+                else None,
                 "previous_message": last_turn.message if last_turn else None,
                 "previous_reply": last_turn.answer if last_turn else None,
             },

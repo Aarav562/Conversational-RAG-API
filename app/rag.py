@@ -3,7 +3,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.booking import collection_reply, update_draft
+from app.booking import prepare_review, update_draft
+from app.booking_service import handle_booking_command
 from app.config import ServiceSettings
 from app.embeddings import EmbeddingClient
 from app.errors import DependencyUnavailable
@@ -33,6 +34,11 @@ class DocumentQA:
 
     async def answer(self, request: ChatRequest) -> ChatResponse:
         history = await self.memory.read(request.session_id)
+        command_reply = await handle_booking_command(
+            request, history, self.memory, self.database
+        )
+        if command_reply is not None:
+            return command_reply
         question = request.message
         draft = history.booking
         decision = await self.generator.booking_intent(
@@ -40,7 +46,7 @@ class DocumentQA:
         )
         if decision.intent == "booking":
             draft = update_draft(draft, decision.fields, question)
-            response = collection_reply(draft)
+            draft, response = prepare_review(draft)
         else:
             documents = [turn for turn in history.turns if turn.kind == "document"]
             if documents:
@@ -55,6 +61,8 @@ class DocumentQA:
                 standalone_question=question,
                 answer=response.answer,
                 sources=response.sources,
+                booking_status=response.booking_status,
+                booking_id=draft.id if draft and decision.intent == "booking" else None,
             ),
             booking=draft,
         )

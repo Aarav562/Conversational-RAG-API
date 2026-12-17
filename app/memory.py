@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from redis.asyncio import Redis
@@ -17,6 +17,10 @@ class ChatTurn(BaseModel):
     standalone_question: str
     answer: str
     sources: list[Source]
+    booking_status: (
+        Literal["collecting", "awaiting_confirmation", "confirmed", "cancelled"] | None
+    ) = None
+    booking_id: UUID | None = None
 
 
 _TURNS = TypeAdapter(list[ChatTurn])
@@ -89,16 +93,38 @@ class ConversationMemory:
         turn: ChatTurn,
         *,
         booking: BookingDraft | None = None,
+        clear_booking: bool = False,
     ) -> None:
         turns = [*history.turns, turn][-self.max_turns :]
         draft = booking if booking is not None else history.booking
+        await self._save(session_id, history, turns, None if clear_booking else draft)
+
+    async def reserve_confirmation(self, session_id: str, history: History) -> History:
+        draft = history.booking
+        if draft is None or draft.review is None:
+            raise ValueError("A reviewed booking is required.")
+        return await self._save(
+            session_id,
+            history,
+            history.turns,
+            draft.model_copy(update={"saving": True}),
+        )
+
+    async def _save(
+        self,
+        session_id: str,
+        history: History,
+        turns: list[ChatTurn],
+        draft: BookingDraft | None,
+    ) -> History:
+        revision = uuid4().hex.encode()
         try:
             saved = await self.redis.eval(
                 _SAVE,
                 1,
                 f"rag:history:{session_id}",
                 history.revision or b"",
-                uuid4().hex,
+                revision,
                 _TURNS.dump_json(turns),
                 self.ttl_seconds,
                 draft.model_dump_json() if draft is not None else "",
@@ -108,4 +134,7 @@ class ConversationMemory:
                 "Could not save the completed turn in Redis."
             ) from exc
         if not saved:
-            raise SessionConflict("The session history changed. Retry this message.")
+            raise SessionConflict(
+                "The session changed. Review the latest reply before continuing."
+            )
+        return History(revision, turns, draft)
