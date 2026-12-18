@@ -15,11 +15,11 @@ Run these PowerShell commands from the repository root to create a virtual envir
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[test]"
+.\.venv\Scripts\python.exe -m pip install -e ".[test,dev]"
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-On macOS or Linux, use `python3 -m venv .venv`, `.venv/bin/python -m pip install -e ".[test]"`, and `test -f .env || cp .env.example .env`. Use `.venv/bin/python` for the remaining Python commands.
+On macOS or Linux, use `python3 -m venv .venv`, `.venv/bin/python -m pip install -e ".[test,dev]"`, and `test -f .env || cp .env.example .env`. Use `.venv/bin/python` for the remaining Python commands.
 
 Set these values in your local `.env`. The example file also lists the service URLs and retrieval settings. [Environment template](.env.example)
 
@@ -33,8 +33,8 @@ Set these values in your local `.env`. The example file also lists the service U
 
 ```powershell
 docker compose up -d --wait
-.\.venv\Scripts\python.exe -m app.check_services
-.\.venv\Scripts\python.exe -m app.database
+.\.venv\Scripts\python.exe -m scripts.check_services
+.\.venv\Scripts\python.exe -m app.db.database
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
@@ -94,7 +94,13 @@ Send-Chat 'confirm'
 - **Document answers.** The app rewrites follow-ups into standalone questions before embedding them, searches Qdrant, and checks hits against committed document metadata. The generation prompt treats excerpts as untrusted reference text. Python resolves the model's numbered citations to actual chunks. `RAG_TOP_K` and `RAG_MIN_SCORE` default to 4 excerpts and 0.3 cosine similarity.
 - **Conversation and booking.** Redis holds per-session turns and the pending draft. By default it keeps eight completed turns and renews a 24-hour expiry on each save. The model extracts booking fields. Python validates them, resolves the timezone, requests clarification for ambiguous times, and controls confirmation. The draft UUID serves as the SQL booking's primary key.
 
-## Run the tests
+## Run the tests and static checks
+
+```powershell
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m ruff format --check .
+.\.venv\Scripts\python.exe -m mypy
+```
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q -rs
@@ -124,4 +130,4 @@ $env:TEST_API_URL = 'http://127.0.0.1:8000'
 | --- | --- |
 | `422` on upload | Check the extension, UTF-8 encoding or extractable PDF text, and chunk settings. Scanned PDFs need a text layer. |
 | `409` on chat | Two requests may have used the same session revision. Read the latest reply before continuing. |
-| `503` | Read the response's `detail`. Run `python -m app.check_services` with the project interpreter for storage connectivity and `python -m app.database` for missing tables. For provider failures, check the base URL, model IDs, credentials, and quota. |
+| `503` | Read the response's `detail`. Run `python -m scripts.check_services` with the project interpreter for storage connectivity and `python -m app.db.database` for missing tables. For provider failures, check the base URL, model IDs, credentials, and quota. |

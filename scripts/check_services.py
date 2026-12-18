@@ -1,4 +1,4 @@
-"""Run from the repository root with python -m app.check_services."""
+"""Run from the repository root with python -m scripts.check_services."""
 
 import asyncio
 
@@ -8,8 +8,8 @@ from pydantic import ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from app.config import ServiceSettings
-from app.database import connect_postgres
+from app.core.config import ServiceSettings
+from app.db.database import connect_postgres
 
 
 async def check_postgres(settings: ServiceSettings) -> None:

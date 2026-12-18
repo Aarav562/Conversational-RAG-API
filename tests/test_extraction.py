@@ -4,7 +4,7 @@ import pytest
 from pypdf import PdfWriter
 from pypdf.generic import ContentStream, DictionaryObject, NameObject
 
-from app.extraction import DocumentExtractionError, extract_text
+from app.ingestion.extraction import DocumentExtractionError, extract_text
 
 
 def pdf_bytes(*pages: str, encrypted: bool = False) -> bytes:

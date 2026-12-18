@@ -5,8 +5,8 @@ from uuid import uuid4
 import pytest
 from redis.asyncio import Redis
 
-from app.booking import BookingDraft
-from app.memory import ChatTurn, ConversationMemory, SessionConflict
+from app.booking.models import BookingDraft
+from app.chat.memory import ChatTurn, ConversationMemory, SessionConflict
 
 
 def test_live_redis_retention_and_concurrent_writes():

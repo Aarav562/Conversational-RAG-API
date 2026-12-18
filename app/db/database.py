@@ -1,4 +1,4 @@
-"""Initialize the PostgreSQL tables with python -m app.database."""
+"""Initialize the PostgreSQL tables with python -m app.db.database."""
 
 import asyncio
 from functools import partial
@@ -7,8 +7,8 @@ import asyncpg
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from app.config import ServiceSettings
-from app.models import Base
+from app.core.config import ServiceSettings
+from app.db.models import Base
 
 
 async def connect_postgres(settings: ServiceSettings) -> asyncpg.Connection:

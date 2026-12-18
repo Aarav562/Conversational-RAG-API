@@ -11,16 +11,17 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from app.config import ServiceSettings
-from app.database import create_database_engine, initialize_schema
-from app.embeddings import EmbeddingClient
-from app.generation import NO_EVIDENCE, AnswerGenerator
-from app.ingestion import DocumentIndexer
-from app.main import app, get_document_qa, get_indexer
-from app.memory import ConversationMemory
-from app.models import Document
-from app.rag import DocumentQA
-from app.vector_store import VectorStore
+from app.api.dependencies import get_chat_service, get_indexer
+from app.chat.memory import ConversationMemory
+from app.chat.service import ChatService
+from app.core.config import ServiceSettings
+from app.db.database import create_database_engine, initialize_schema
+from app.db.models import Document
+from app.ingestion.service import DocumentIndexer
+from app.main import app
+from app.rag.embeddings import EmbeddingClient
+from app.rag.generation import NO_EVIDENCE, AnswerGenerator
+from app.rag.vector_store import VectorStore
 
 
 def test_upload_rollback_retry_and_concurrent_replay(monkeypatch):
@@ -135,7 +136,7 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
         indexer = DocumentIndexer(isolated, embeddings, store)
         monkeypatch.setitem(app.dependency_overrides, get_indexer, lambda: indexer)
         memory = ConversationMemory(redis, max_turns=8, ttl_seconds=600)
-        qa = DocumentQA(
+        qa = ChatService(
             isolated,
             embeddings,
             store,
@@ -143,7 +144,7 @@ async def verify_upload(settings: ServiceSettings, monkeypatch) -> None:
             settings,
             memory,
         )
-        monkeypatch.setitem(app.dependency_overrides, get_document_qa, lambda: qa)
+        monkeypatch.setitem(app.dependency_overrides, get_chat_service, lambda: qa)
         try:
             async with engine.begin() as connection:
                 await connection.execute(CreateSchema(name))

@@ -9,12 +9,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.concurrency import run_in_threadpool
 
-from app.chunking import ChunkSettings, fixed_size_chunks, paragraph_chunks
-from app.embeddings import EmbeddingClient, IngestionUnavailable
-from app.extraction import extract_text
-from app.models import Document
+from app.db.models import Document
+from app.ingestion.chunking import ChunkSettings, fixed_size_chunks, paragraph_chunks
+from app.ingestion.extraction import extract_text
+from app.rag.embeddings import EmbeddingClient, IngestionUnavailable
+from app.rag.vector_store import VectorStore
 from app.schemas import ChunkingStrategy, IngestionResponse
-from app.vector_store import VectorStore
 
 BATCH_SIZE = 64
 

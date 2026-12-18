@@ -1,8 +1,8 @@
 import asyncio
 from unittest.mock import AsyncMock
 
-from app import check_services
-from app.config import ServiceSettings
+from app.core.config import ServiceSettings
+from scripts import check_services
 
 
 def test_failed_check_returns_nonzero_and_continues_without_exposing_credentials(

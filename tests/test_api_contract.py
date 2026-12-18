@@ -4,8 +4,9 @@ from uuid import UUID
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ingestion import DocumentIndexer
-from app.main import app, get_document_qa, get_indexer
+from app.api.dependencies import get_chat_service, get_indexer
+from app.ingestion.service import DocumentIndexer
+from app.main import app
 from app.schemas import ChatResponse
 
 
@@ -117,7 +118,7 @@ def test_chat_request_contract(
 ):
     qa = AsyncMock()
     qa.answer.return_value = ChatResponse(answer="Example answer")
-    monkeypatch.setitem(app.dependency_overrides, get_document_qa, lambda: qa)
+    monkeypatch.setitem(app.dependency_overrides, get_chat_service, lambda: qa)
     with TestClient(app) as client:
         response = client.post(
             "/api/chat", json={"session_id": session_id, "message": message}

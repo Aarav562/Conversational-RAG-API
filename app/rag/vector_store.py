@@ -3,8 +3,8 @@ from uuid import UUID, uuid5
 import httpx
 from pydantic import BaseModel
 
-from app.embeddings import IngestionUnavailable
-from app.errors import DependencyUnavailable
+from app.core.errors import DependencyUnavailable
+from app.rag.embeddings import IngestionUnavailable
 from app.schemas import NonEmptyText, Source
 
 

@@ -4,8 +4,8 @@ import json
 import httpx
 from pydantic import BaseModel, Field, FiniteFloat, ValidationError
 
-from app.config import ServiceSettings
-from app.errors import DependencyUnavailable
+from app.core.config import ServiceSettings
+from app.core.errors import DependencyUnavailable
 
 
 class IngestionUnavailable(DependencyUnavailable):

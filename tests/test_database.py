@@ -11,9 +11,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from app.config import ServiceSettings
-from app.database import create_database_engine, initialize_schema
-from app.models import Document, InterviewBooking
+from app.core.config import ServiceSettings
+from app.db.database import create_database_engine, initialize_schema
+from app.db.models import Document, InterviewBooking
 
 
 def test_postgres_persistence_and_constraints():

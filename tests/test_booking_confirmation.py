@@ -10,16 +10,22 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from app.booking import BookingDraft, BookingFields, BookingIntent, validate_draft
-from app.booking_service import handle_booking_command
-from app.config import ServiceSettings
-from app.database import create_database_engine, initialize_schema
-from app.errors import DependencyUnavailable
-from app.generation import AnswerGenerator
-from app.main import app, get_document_qa
-from app.memory import ConversationMemory, SessionConflict
-from app.models import InterviewBooking
-from app.rag import DocumentQA
+from app.api.dependencies import get_chat_service
+from app.booking.models import (
+    BookingDraft,
+    BookingFields,
+    BookingIntent,
+    validate_draft,
+)
+from app.booking.service import handle_booking_command
+from app.chat.memory import ConversationMemory, SessionConflict
+from app.chat.service import ChatService
+from app.core.config import ServiceSettings
+from app.core.errors import DependencyUnavailable
+from app.db.database import create_database_engine, initialize_schema
+from app.db.models import InterviewBooking
+from app.main import app
+from app.rag.generation import AnswerGenerator
 from app.schemas import ChatRequest
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
@@ -108,8 +114,10 @@ async def verify_lifecycle(db_url, redis_url, monkeypatch):
 
     async with Redis.from_url(redis_url) as redis:
         memory = ConversationMemory(redis, max_turns=8, ttl_seconds=300)
-        qa = DocumentQA(isolated, AsyncMock(), AsyncMock(), generator, settings, memory)
-        monkeypatch.setitem(app.dependency_overrides, get_document_qa, lambda: qa)
+        qa = ChatService(
+            isolated, AsyncMock(), AsyncMock(), generator, settings, memory
+        )
+        monkeypatch.setitem(app.dependency_overrides, get_chat_service, lambda: qa)
 
         async def rows():
             async with isolated.connect() as connection:

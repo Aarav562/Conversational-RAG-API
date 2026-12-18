@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from redis import Redis
 from sqlalchemy.engine import make_url
 
-from app.database import initialize_schema
+from app.db.database import initialize_schema
 from app.main import app
 
 

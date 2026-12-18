@@ -7,14 +7,15 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import ServiceSettings
-from app.embeddings import EmbeddingClient
-from app.errors import DependencyUnavailable
-from app.generation import NO_EVIDENCE, AnswerGenerator
-from app.main import app, get_document_qa
-from app.memory import ChatTurn, ConversationMemory, History, SessionConflict
-from app.rag import DocumentQA
-from app.vector_store import VectorStore
+from app.api.dependencies import get_chat_service
+from app.chat.memory import ChatTurn, ConversationMemory, History, SessionConflict
+from app.chat.service import ChatService
+from app.core.config import ServiceSettings
+from app.core.errors import DependencyUnavailable
+from app.main import app
+from app.rag.embeddings import EmbeddingClient
+from app.rag.generation import NO_EVIDENCE, AnswerGenerator
+from app.rag.vector_store import VectorStore
 
 DOC = UUID(int=1)
 ORPHAN = UUID(int=2)
@@ -66,7 +67,7 @@ def ask(monkeypatch):
         if memory is None:
             memory = AsyncMock(spec=ConversationMemory)
             memory.read.return_value = History(None, [])
-        qa = DocumentQA(
+        qa = ChatService(
             database,
             embeddings,
             store,
@@ -74,7 +75,7 @@ def ask(monkeypatch):
             settings,
             memory,
         )
-        monkeypatch.setitem(app.dependency_overrides, get_document_qa, lambda: qa)
+        monkeypatch.setitem(app.dependency_overrides, get_chat_service, lambda: qa)
         with TestClient(app) as client:
             try:
                 return client.post(

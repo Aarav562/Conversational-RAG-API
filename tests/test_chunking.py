@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.chunking import ChunkSettings, fixed_size_chunks, paragraph_chunks
+from app.ingestion.chunking import ChunkSettings, fixed_size_chunks, paragraph_chunks
 
 
 @pytest.mark.parametrize(

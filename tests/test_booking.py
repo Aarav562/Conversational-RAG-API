@@ -8,14 +8,15 @@ import httpx
 import pytest
 from redis.asyncio import Redis
 
-from app.booking import BookingDraft, BookingFields, prepare_review, update_draft
-from app.config import ServiceSettings
-from app.embeddings import EmbeddingClient
-from app.generation import AnswerGenerator
-from app.main import app, get_document_qa
-from app.memory import ConversationMemory, History
-from app.rag import DocumentQA
-from app.vector_store import VectorStore
+from app.api.dependencies import get_chat_service
+from app.booking.models import BookingDraft, BookingFields, prepare_review, update_draft
+from app.chat.memory import ConversationMemory, History
+from app.chat.service import ChatService
+from app.core.config import ServiceSettings
+from app.main import app
+from app.rag.embeddings import EmbeddingClient
+from app.rag.generation import AnswerGenerator
+from app.rag.vector_store import VectorStore
 
 
 def test_only_user_supplied_values_update_the_draft():
@@ -61,7 +62,7 @@ def test_invalid_model_intent_changes_no_state(monkeypatch):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(model)) as http:
             settings = fixture_settings()
-            qa = DocumentQA(
+            qa = ChatService(
                 MagicMock(),
                 AsyncMock(),
                 AsyncMock(),
@@ -69,7 +70,7 @@ def test_invalid_model_intent_changes_no_state(monkeypatch):
                 settings,
                 memory,
             )
-            monkeypatch.setitem(app.dependency_overrides, get_document_qa, lambda: qa)
+            monkeypatch.setitem(app.dependency_overrides, get_chat_service, lambda: qa)
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://test"
             ) as api:
@@ -79,7 +80,38 @@ def test_invalid_model_intent_changes_no_state(monkeypatch):
                 )
                 assert response.status_code == 503
             memory.append.assert_not_awaited()
-            qa.embeddings.embed.assert_not_awaited()
+            qa.retriever.embeddings.embed.assert_not_awaited()
+
+    asyncio.run(check())
+
+
+def test_booking_recovers_from_wrong_json_shape():
+    responses = iter(
+        [
+            {"intent": "booking", "candidate_name": "Ada Lane"},
+            {"intent": "booking", "fields": {"candidate_name": "Ada Lane"}},
+        ]
+    )
+    instructions = []
+
+    def provider(request):
+        body = json.loads(request.content)
+        instructions.append(body["messages"][0]["content"])
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": json.dumps(next(responses))}}]},
+        )
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as http:
+            generator = AnswerGenerator(fixture_settings(), http)
+            result = await generator.booking_intent(
+                "Book an interview for Ada Lane", None, None
+            )
+            assert result.intent == "booking"
+            assert result.fields.candidate_name == "Ada Lane"
+        assert len(instructions) == 2
+        assert "required JSON schema" in instructions[1]
 
     asyncio.run(check())
 
@@ -140,7 +172,7 @@ async def verify_booking(url, monkeypatch):
     ):
         memory = ConversationMemory(redis, max_turns=1, ttl_seconds=60)
         database = MagicMock()
-        qa = DocumentQA(
+        qa = ChatService(
             database,
             EmbeddingClient(settings, http),
             VectorStore(http, "http://store.example", "docs"),
@@ -148,7 +180,7 @@ async def verify_booking(url, monkeypatch):
             settings,
             memory,
         )
-        monkeypatch.setitem(app.dependency_overrides, get_document_qa, lambda: qa)
+        monkeypatch.setitem(app.dependency_overrides, get_chat_service, lambda: qa)
         try:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://test"

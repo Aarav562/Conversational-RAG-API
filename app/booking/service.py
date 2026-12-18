@@ -6,10 +6,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.booking import BookingDraft, BookingReview, prepare_review
-from app.errors import DependencyUnavailable
-from app.memory import ChatTurn, ConversationMemory, History, SessionConflict
-from app.models import InterviewBooking
+from app.booking.models import BookingDraft, BookingReview, prepare_review
+from app.chat.memory import ChatTurn, ConversationMemory, History, SessionConflict
+from app.core.errors import DependencyUnavailable
+from app.db.models import InterviewBooking
 from app.schemas import ChatRequest, ChatResponse
 
 
@@ -104,17 +104,17 @@ async def handle_booking_command(
             )
         return None
     if not draft:
-        receipt = next(
+        previous_turn = next(
             (turn for turn in reversed(history.turns) if turn.kind == "booking"), None
         )
-        if receipt and receipt.booking_status in {"confirmed", "cancelled"}:
-            if cancel and receipt.booking_status == "confirmed":
+        if previous_turn and previous_turn.booking_status in {"confirmed", "cancelled"}:
+            if cancel and previous_turn.booking_status == "confirmed":
                 return ChatResponse(
                     answer="Your interview booking is already confirmed. Only a pending draft can be cancelled here.",
                     booking_status="confirmed",
                 )
             return ChatResponse(
-                answer=receipt.answer, booking_status=receipt.booking_status
+                answer=previous_turn.answer, booking_status=previous_turn.booking_status
             )
         return ChatResponse(
             answer="There is no pending interview booking. Ask to book an interview to start."

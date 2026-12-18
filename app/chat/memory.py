@@ -6,8 +6,8 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from app.booking import BookingDraft
-from app.errors import DependencyUnavailable
+from app.booking.models import BookingDraft
+from app.core.errors import DependencyUnavailable
 from app.schemas import Source
 
 
@@ -71,7 +71,7 @@ class ConversationMemory:
                     "The stored conversation history is incomplete."
                 )
             return History(
-                revision,
+                revision.encode() if isinstance(revision, str) else revision,
                 _TURNS.validate_json(raw)[-self.max_turns :],
                 BookingDraft.model_validate_json(booking)
                 if booking is not None

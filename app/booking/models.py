@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from email_validator import EmailNotValidError, validate_email
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from app.booking_time import booking_date, booking_time, booking_zone, local_instant
+from app.booking.time import booking_date, booking_time, booking_zone, local_instant
 from app.schemas import ChatResponse, NonEmptyText
 
 

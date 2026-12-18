@@ -7,11 +7,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
-from app.config import ServiceSettings
-from app.embeddings import EmbeddingClient, IngestionUnavailable
-from app.ingestion import DocumentIndexer
-from app.main import app, get_indexer
-from app.vector_store import VectorStore
+from app.api.dependencies import get_indexer
+from app.core.config import ServiceSettings
+from app.ingestion.service import DocumentIndexer
+from app.main import app
+from app.rag.embeddings import EmbeddingClient, IngestionUnavailable
+from app.rag.vector_store import VectorStore
 
 
 def provider_settings() -> ServiceSettings:
