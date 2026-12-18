@@ -38,7 +38,7 @@ docker compose up -d --wait
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-The service check should report all three services ready. The database command creates the tables and can be rerun. Use the interactive request forms at [Swagger UI](http://127.0.0.1:8000/docs). To stop, press Ctrl+C in the API terminal and run `docker compose down`. The named volumes retain your data.
+The service check should report all three services ready. The database command creates the tables and can be rerun. On an existing installation it also converts stored interview schedules into separate date and time columns, preserving the previously reviewed local values. Use the interactive request forms at [Swagger UI](http://127.0.0.1:8000/docs). To stop, press Ctrl+C in the API terminal and run `docker compose down`. The named volumes retain your data.
 
 ## Try both endpoints
 
@@ -76,10 +76,10 @@ With the sample guide, the follow-up should answer **Room 27** and cite the uplo
 ```powershell
 $day = (Get-Date).AddDays(30).ToString('yyyy-MM-dd')
 Send-Chat "I'd like to book an interview. My name is Rowan Example and my email is rowan@example.org."
-Send-Chat "I'd like $day at 4 PM in UTC+05:30."
+Send-Chat "I'd like $day at 4 PM."
 ```
 
-Look for `collecting`, followed by `awaiting_confirmation` and a review containing the candidate, email, date, local time, and timezone. Correct the time, inspect the revised summary, then explicitly confirm the example booking.
+Look for `collecting`, followed by `awaiting_confirmation` and a review containing the candidate, email, date and time. Correct the time, inspect the revised summary, then explicitly confirm the example booking.
 
 ```powershell
 Send-Chat 'Change the interview time to 5 PM.'
@@ -116,7 +116,7 @@ app/
 │   └── service.py           # ChatService coordinates RAG and booking
 ├── booking/
 │   ├── models.py            # Drafts, field validation, and booking reviews
-│   ├── time.py              # Date, time, and timezone parsing
+│   ├── time.py              # Date and time parsing
 │   └── service.py           # Confirmation, cancellation, and persistence
 └── schemas.py               # API request and response models
 scripts/
@@ -130,7 +130,7 @@ docker-compose.yml           # PostgreSQL, Redis, and Qdrant
 
 - **Ingestion.** The API extracts text with PyPDF or the UTF-8 decoder, embeds batches, and upserts vectors and chunk text into Qdrant. PostgreSQL commits document metadata after vector writes succeed. Each embedding provider/model combination has its own collection. After changing models, ingest the documents for the new collection.
 - **Document answers.** The app rewrites follow-ups into standalone questions before embedding them, searches Qdrant, and checks hits against committed document metadata. The generation prompt treats excerpts as untrusted reference text. Python resolves the model's numbered citations to actual chunks. `RAG_TOP_K` and `RAG_MIN_SCORE` default to 4 excerpts and 0.3 cosine similarity.
-- **Conversation and booking.** Redis holds per-session turns and the pending draft. By default it keeps eight completed turns and renews a 24-hour expiry on each save. The model extracts booking fields into a structured JSON response. If validation fails, the app retries once with the expected JSON schema. A second invalid response produces an HTTP 503 without advancing the conversation. Python validates extracted fields, resolves the timezone, requests clarification for ambiguous times, and controls confirmation. The draft UUID serves as the SQL booking's primary key.
+- **Conversation and booking.** Redis holds per-session turns and the pending draft. By default it keeps eight completed turns and renews a 24-hour expiry on each save. The model extracts booking fields into a structured JSON response. If validation fails, the app retries once with the expected JSON schema. A second invalid response produces an HTTP 503 without advancing the conversation. Python validates extracted fields, requests AM/PM or a 24-hour time when needed, and controls confirmation. The draft UUID serves as the SQL booking's primary key. PostgreSQL stores the interview date and time separately, exactly as reviewed. Relative dates and past-time checks use the server?s local clock.
 
 ## Run the tests and static checks
 
@@ -156,8 +156,6 @@ $env:TEST_QDRANT_URL = 'http://127.0.0.1:6333'
 ```
 
 With all three service URLs set, the suite also runs the reviewer walkthrough with scripted model responses and verifies that repeated confirmation leaves one SQL row. The test cleans up its schema, collection, and session. The suite includes a regression check for recovery from incorrectly structured booking JSON.
-
-The latest local verification produced 99 passing tests and one skipped live-provider test. Ruff linting and formatting checks passed, and Mypy reported zero errors.
 
 To repeat the walkthrough over HTTP with real models, start the API against a disposable stack and run the commands below. This opt-in test makes provider requests and creates one synthetic document, chat session, and confirmed booking through the two public endpoints.
 

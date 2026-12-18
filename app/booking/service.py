@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import datetime
 
 import asyncpg
 from sqlalchemy import func, select
@@ -23,7 +23,10 @@ async def persist_booking(
                 select(func.pg_advisory_xact_lock(draft.id.int >> 65))
             )
             # A retry after a lost commit acknowledgement may arrive after the scheduled time.
-            if review.scheduled_at.astimezone(UTC) <= datetime.now(UTC):
+            if (
+                datetime.combine(review.interview_date, review.interview_time)
+                <= datetime.now()
+            ):
                 return (
                     await connection.scalar(
                         select(InterviewBooking.id).where(
@@ -40,8 +43,8 @@ async def persist_booking(
                     session_id=session_id,
                     candidate_name=review.name,
                     candidate_email=review.email,
-                    scheduled_at=review.scheduled_at,
-                    timezone_name=review.timezone_name,
+                    interview_date=review.interview_date,
+                    interview_time=review.interview_time,
                 )
                 .on_conflict_do_nothing(index_elements=[InterviewBooking.id])
             )

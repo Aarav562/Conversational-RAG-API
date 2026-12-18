@@ -67,11 +67,10 @@ def reviewer_journey(api, tag: str):
         "I'd like to book an interview. My name is Rowan Example and my email is rowan@example.org."
     )
     assert collecting["booking_status"] == "collecting"
-    review = chat(f"I would like {day} at 4 PM in UTC+05:30.")
+    review = chat(f"I would like {day} at 4 PM.")
     assert review["booking_status"] == "awaiting_confirmation"
     assert all(
-        field in review["answer"]
-        for field in (day, "16:00", "+05:30", "rowan@example.org")
+        field in review["answer"] for field in (day, "16:00", "rowan@example.org")
     )
     booked = chat("confirm")
     assert booked["booking_status"] == "confirmed"
@@ -108,7 +107,6 @@ def scripted_model(request: httpx.Request) -> httpx.Response:
                 "fields": {
                     "interview_date": day,
                     "interview_time": "4 PM",
-                    "timezone": "UTC+05:30",
                 },
             }
         else:

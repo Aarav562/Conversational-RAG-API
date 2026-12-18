@@ -1,6 +1,6 @@
 import asyncio
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -28,7 +28,7 @@ from app.main import app
 from app.rag.generation import AnswerGenerator
 from app.schemas import ChatRequest
 
-NOW = datetime(2030, 1, 1, tzinfo=UTC)
+NOW = datetime(2030, 1, 1)
 
 
 def complete(**updates):
@@ -37,8 +37,7 @@ def complete(**updates):
         "email": "ana@example.org",
         "interview_date": "2031-11-02",
         "interview_time": "4 PM",
-        "timezone": "America/New_York",
-        "date_provided_at": NOW,
+        "date_provided_at": NOW.date(),
     }
     return BookingDraft(**(fields | updates))
 
@@ -52,11 +51,7 @@ def complete(**updates):
         ({"interview_date": "2031-02-29"}, "full interview date"),
         ({"interview_time": "4"}, "AM or PM"),
         ({"interview_time": "25:00"}, "AM or PM"),
-        ({"timezone": "CST"}, "UTC offset"),
-        ({"timezone": "UTC+15:00"}, "UTC offset"),
         ({"interview_date": "2020-01-01"}, "passed"),
-        ({"interview_date": "2031-03-09", "interview_time": "2:30 AM"}, "skipped"),
-        ({"interview_time": "1:30 AM"}, "twice"),
     ],
 )
 def test_invalid_details_need_clarification(updates, prompt):
@@ -64,14 +59,29 @@ def test_invalid_details_need_clarification(updates, prompt):
         validate_draft(complete(**updates), NOW)
 
 
-def test_relative_date_uses_candidate_local_day_when_date_was_supplied():
-    draft = complete(
-        interview_date="tomorrow", timezone="New York", interview_time="noon"
-    )
-    # Jan 1 UTC is still Dec 31 in New York.
+def test_relative_date_uses_day_when_date_was_supplied():
+    draft = complete(interview_date="tomorrow", interview_time="noon")
     result = validate_draft(draft, NOW + timedelta(hours=10))
-    assert result.scheduled_at.isoformat() == "2030-01-01T12:00:00-05:00"
-    assert result.timezone_name == "America/New_York"
+    assert result.interview_date == date(2030, 1, 2)
+    assert result.interview_time == time(12)
+
+
+def test_legacy_draft_preserves_reviewed_date_and_time():
+    draft = BookingDraft.model_validate(
+        {
+            "timezone": "UTC+05:30",
+            "date_provided_at": "2030-01-01T00:00:00Z",
+            "review": {
+                "name": "Ana",
+                "email": "ana@example.org",
+                "scheduled_at": "2030-01-02T16:00:00+05:30",
+                "timezone_name": "UTC+05:30",
+            },
+        }
+    )
+    assert draft.date_provided_at == date(2030, 1, 1)
+    assert draft.review.interview_date == date(2030, 1, 2)
+    assert draft.review.interview_time == time(16)
 
 
 def test_confirmed_booking_lifecycle(monkeypatch):
@@ -88,9 +98,7 @@ async def verify_lifecycle(db_url, redis_url, monkeypatch):
     settings = ServiceSettings(_env_file=None, database_url=db_url)
     engine = create_database_engine(settings)
     isolated = engine.execution_options(schema_translate_map={None: identifier})
-    message = (
-        "Book for Ana García, ana@example.org, 2099-01-15 at 4 PM in Asia/Kolkata."
-    )
+    message = "Book for Ana García, ana@example.org, 2099-01-15 at 4 PM."
     correction = "Yes, but change my time to 5 PM."
     generator = AsyncMock(spec=AnswerGenerator)
 
@@ -101,7 +109,6 @@ async def verify_lifecycle(db_url, redis_url, monkeypatch):
                 email="ana@example.org",
                 interview_date="2099-01-15",
                 interview_time="4 PM",
-                timezone="Asia/Kolkata",
             )
         elif text == correction:
             fields = BookingFields(interview_time="5 PM")
@@ -155,7 +162,7 @@ async def verify_lifecycle(db_url, redis_url, monkeypatch):
                 previous = await memory.read(identifier)
                 updated = (await send(correction)).json()
                 assert updated["booking_status"] == "awaiting_confirmation"
-                assert "17:00" in updated["answer"] and "+05:30" in updated["answer"]
+                assert "17:00" in updated["answer"]
                 booking_id = (await memory.read(identifier)).booking.id
                 with pytest.raises(SessionConflict):
                     await handle_booking_command(
@@ -197,8 +204,8 @@ async def verify_lifecycle(db_url, redis_url, monkeypatch):
                     booking.candidate_name,
                     booking.candidate_email,
                 ) == (booking_id, identifier, "Ana García", "ana@example.org")
-                assert booking.scheduled_at == datetime(2099, 1, 15, 11, 30, tzinfo=UTC)
-                assert booking.timezone_name == "Asia/Kolkata"
+                assert booking.interview_date == date(2099, 1, 15)
+                assert booking.interview_time == time(17)
         finally:
             try:
                 await redis.delete("rag:history:" + identifier)

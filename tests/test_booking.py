@@ -21,23 +21,24 @@ from app.rag.vector_store import VectorStore
 
 def test_only_user_supplied_values_update_the_draft():
     old = BookingDraft(candidate_name="Ana", email="ana@example.org")
-    proposed = BookingFields(
-        candidate_name="Ann", email="new@example.org", timezone="UTC"
-    )
+    proposed = BookingFields(candidate_name="Ann", email="new@example.org")
     new = update_draft(
         old, proposed, "Please use new@example.org for my annual review."
     )
     assert new.id == old.id
-    assert new.candidate_name == "Ana" and new.timezone is None
+    assert new.candidate_name == "Ana" and new.interview_time is None
     assert new.email == "new@example.org" and old.email == "ana@example.org"
 
 
-@pytest.mark.parametrize("tz", [None, "IST", "cst"])
-def test_timezone_clarification_preserves_local_time(tz):
-    draft = BookingDraft(interview_date="next Friday", interview_time="4", timezone=tz)
+def test_ambiguous_time_needs_am_or_pm():
+    draft = BookingDraft(
+        candidate_name="Ada Lane",
+        email="ada@example.org",
+        interview_date="2099-01-15",
+        interview_time="4",
+    )
     _, reply = prepare_review(draft)
-    assert reply.booking_status == "collecting" and "UTC offset" in reply.answer
-    assert (draft.interview_date, draft.interview_time) == ("next Friday", "4")
+    assert reply.booking_status == "collecting" and "AM or PM" in reply.answer
 
 
 def fixture_settings():
@@ -127,17 +128,16 @@ async def verify_booking(url, monkeypatch):
     session = f"test-booking-{uuid4().hex}"
     other = session + "-other"
     start = "Book an interview. I'm Ada Lane and my email is ada@example.org."
-    when = "Next Friday at 4 PM, IST."
+    when = "Next Friday at 4 PM."
     doc_question = "What does the handbook say about interviews?"
-    correct = "Use UTC+05:30. My email is actually ada.new@example.org."
+    correct = "My email is actually ada.new@example.org."
     fields = {
         start: {"candidate_name": "Ada Lane", "email": "ada@example.org"},
         when: {
             "interview_date": "Next Friday",
             "interview_time": "4 PM",
-            "timezone": "IST",
         },
-        correct: {"timezone": "UTC+05:30", "email": "ada.new@example.org"},
+        correct: {"email": "ada.new@example.org"},
     }
 
     def provider(request):
@@ -200,10 +200,10 @@ async def verify_booking(url, monkeypatch):
                     "date" in first.json()["answer"] and first.json()["sources"] == []
                 )
                 first_id = (await memory.read(session)).booking.id
-                timezone = await send(when)
+                review = await send(when)
                 assert (
-                    timezone.status_code == 200
-                    and "UTC offset" in timezone.json()["answer"]
+                    review.status_code == 200
+                    and review.json()["booking_status"] == "awaiting_confirmation"
                 )
                 paused = await send(doc_question)
                 assert (
@@ -223,7 +223,6 @@ async def verify_booking(url, monkeypatch):
                         "Ada Lane",
                         "ada.new@example.org",
                         "16:00",
-                        "UTC+05:30",
                     )
                 )
                 snapshot = await memory.read(session)
@@ -237,7 +236,7 @@ async def verify_booking(url, monkeypatch):
                 second = (await memory.read(other)).booking
                 assert (
                     second.id != first_id
-                    and second.timezone is None
+                    and second.interview_time is None
                     and second.email == "ada@example.org"
                 )
                 database.begin.assert_not_called()

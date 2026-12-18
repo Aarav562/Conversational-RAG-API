@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime, time
 from typing import get_args
 from uuid import UUID, uuid4
 
@@ -41,8 +41,8 @@ class InterviewBooking(Base):
     session_id: Mapped[str]
     candidate_name: Mapped[str]
     candidate_email: Mapped[str]
-    scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    timezone_name: Mapped[str]
+    interview_date: Mapped[date]
+    interview_time: Mapped[time]
     confirmed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

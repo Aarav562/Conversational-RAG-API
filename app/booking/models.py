@@ -1,13 +1,13 @@
 import re
 import unicodedata
-from datetime import UTC, datetime, timedelta
+from datetime import date, datetime, time
 from typing import Literal
 from uuid import UUID, uuid4
 
 from email_validator import EmailNotValidError, validate_email
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.booking.time import booking_date, booking_time, booking_zone, local_instant
+from app.booking.time import booking_date, booking_time
 from app.schemas import ChatResponse, NonEmptyText
 
 
@@ -18,28 +18,45 @@ class BookingFields(BaseModel):
     email: NonEmptyText | None = None
     interview_date: NonEmptyText | None = None
     interview_time: NonEmptyText | None = None
-    timezone: NonEmptyText | None = None
 
 
 class BookingReview(BaseModel):
     name: str
     email: str
-    scheduled_at: AwareDatetime
-    timezone_name: str
+    interview_date: date
+    interview_time: time
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_legacy_review(cls, value: object) -> object:
+        if isinstance(value, dict) and "scheduled_at" in value:
+            value = value.copy()
+            scheduled = datetime.fromisoformat(value.pop("scheduled_at"))
+            value.pop("timezone_name", None)
+            value["interview_date"] = scheduled.date()
+            value["interview_time"] = scheduled.time()
+        return value
 
     def summary(self) -> str:
-        local = self.scheduled_at
-        return (
-            f"{self.name} ({self.email}) on {local:%Y-%m-%d} at {local:%H:%M} "
-            f"in {self.timezone_name} ({local.isoformat()[-6:]})."
-        )
+        return f"{self.name} ({self.email}) on {self.interview_date:%Y-%m-%d} at {self.interview_time:%H:%M}."
 
 
 class BookingDraft(BookingFields):
     id: UUID = Field(default_factory=uuid4)
-    date_provided_at: AwareDatetime | None = None
+    date_provided_at: date | None = None
     review: BookingReview | None = None
     saving: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_legacy_draft(cls, value: object) -> object:
+        if isinstance(value, dict):
+            value = value.copy()
+            value.pop("timezone", None)
+            provided = value.get("date_provided_at")
+            if isinstance(provided, str) and "T" in provided:
+                value["date_provided_at"] = datetime.fromisoformat(provided).date()
+        return value
 
 
 class BookingIntent(BaseModel):
@@ -63,14 +80,11 @@ def update_draft(
         )
     }
     if "interview_date" in supplied:
-        supplied["date_provided_at"] = datetime.now(UTC)
+        supplied["date_provided_at"] = date.today()
     return (draft or BookingDraft()).model_copy(update={**supplied, "review": None})
 
 
 def validate_draft(draft: BookingDraft, now: datetime) -> BookingReview:
-    if draft.interview_time and not draft.timezone:
-        raise ValueError("Which timezone should I use? A city or UTC offset works.")
-    zone = booking_zone(draft.timezone) if draft.timezone else None
     name = draft.candidate_name
     if (
         not name
@@ -91,34 +105,24 @@ def validate_draft(draft: BookingDraft, now: datetime) -> BookingReview:
         ) from None
     if not draft.interview_date:
         raise ValueError("What date would you like for your interview?")
-    reference = (
-        draft.date_provided_at.astimezone(zone[1] if zone else UTC).date()
-        if draft.date_provided_at
-        else None
-    )
-    day = booking_date(draft.interview_date, reference)
-    if day < (now - timedelta(hours=14)).date():
+    day = booking_date(draft.interview_date, draft.date_provided_at)
+    if day < now.date():
         raise ValueError("That date has passed. What future date works for you?")
     if not draft.interview_time:
         raise ValueError("What time would you like for your interview?")
-    assert zone is not None
-    zone_name, tz = zone
-    try:
-        scheduled = local_instant(day, booking_time(draft.interview_time), tz)
-    except OverflowError:
-        raise ValueError("Please provide a valid future interview date.") from None
-    if scheduled.astimezone(UTC) <= now:
+    clock = booking_time(draft.interview_time)
+    if datetime.combine(day, clock) <= now:
         raise ValueError(
             "That interview time has passed. What future date and time work for you?"
         )
     return BookingReview(
-        name=name, email=email, scheduled_at=scheduled, timezone_name=zone_name
+        name=name, email=email, interview_date=day, interview_time=clock
     )
 
 
 def prepare_review(draft: BookingDraft) -> tuple[BookingDraft, ChatResponse]:
     try:
-        review = validate_draft(draft, datetime.now(UTC))
+        review = validate_draft(draft, datetime.now())
     except ValueError as exc:
         return draft.model_copy(update={"review": None}), ChatResponse(
             answer=str(exc), booking_status="collecting"
