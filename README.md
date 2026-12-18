@@ -11,7 +11,7 @@ Upload a guide, ask follow-up questions with document citations, and book an int
 
 You need Python 3.11 or later, Docker Compose, and an OpenAI-compatible model provider. The provider must support batched float embeddings at `/embeddings` and JSON-object responses at `/chat/completions`. The API runs on the host. Compose runs PostgreSQL, Redis, and Qdrant.
 
-Run these PowerShell commands from the repository root to create a virtual environment and install the application and tests.
+Run these PowerShell commands from the repository root to create a virtual environment and install the application, test suite, and developer tools (Ruff and Mypy).
 
 ```powershell
 python -m venv .venv
@@ -88,13 +88,53 @@ Send-Chat 'confirm'
 
 `confirm` saves the reviewed booking in PostgreSQL and returns `confirmed`. Repeating it reuses the booking. To abandon a pending draft, reply `cancel` before confirmation.
 
+## Repository structure
+
+```text
+app/
+├── main.py                 # FastAPI app, lifespan, and router registration
+├── api/
+│   ├── routes.py           # The two HTTP endpoints
+│   └── dependencies.py     # Request-scoped access to application services
+├── core/
+│   ├── config.py            # Environment-based settings
+│   └── errors.py            # Shared dependency errors
+├── db/
+│   ├── database.py          # PostgreSQL connections and schema initialization
+│   └── models.py            # SQLAlchemy document and booking models
+├── ingestion/
+│   ├── extraction.py        # PDF and TXT extraction
+│   ├── chunking.py          # Fixed-size and paragraph chunking
+│   └── service.py           # DocumentIndexer
+├── rag/
+│   ├── embeddings.py        # Model-based embeddings
+│   ├── vector_store.py      # Qdrant operations
+│   ├── generation.py        # Model prompts and response validation
+│   └── retrieval.py         # Search and committed document verification
+├── chat/
+│   ├── memory.py            # Redis conversation state
+│   └── service.py           # ChatService coordinates RAG and booking
+├── booking/
+│   ├── models.py            # Drafts, field validation, and booking reviews
+│   ├── time.py              # Date, time, and timezone parsing
+│   └── service.py           # Confirmation, cancellation, and persistence
+└── schemas.py               # API request and response models
+scripts/
+└── check_services.py         # Storage connectivity checks
+tests/                       # Unit, API, and integration tests
+pyproject.toml               # Dependencies and development tool settings
+docker-compose.yml           # PostgreSQL, Redis, and Qdrant
+```
+
 ## How the flow works
 
 - **Ingestion.** The API extracts text with PyPDF or the UTF-8 decoder, embeds batches, and upserts vectors and chunk text into Qdrant. PostgreSQL commits document metadata after vector writes succeed. Each embedding provider/model combination has its own collection. After changing models, ingest the documents for the new collection.
 - **Document answers.** The app rewrites follow-ups into standalone questions before embedding them, searches Qdrant, and checks hits against committed document metadata. The generation prompt treats excerpts as untrusted reference text. Python resolves the model's numbered citations to actual chunks. `RAG_TOP_K` and `RAG_MIN_SCORE` default to 4 excerpts and 0.3 cosine similarity.
-- **Conversation and booking.** Redis holds per-session turns and the pending draft. By default it keeps eight completed turns and renews a 24-hour expiry on each save. The model extracts booking fields. Python validates them, resolves the timezone, requests clarification for ambiguous times, and controls confirmation. The draft UUID serves as the SQL booking's primary key.
+- **Conversation and booking.** Redis holds per-session turns and the pending draft. By default it keeps eight completed turns and renews a 24-hour expiry on each save. The model extracts booking fields into a structured JSON response. If validation fails, the app retries once with the expected JSON schema. A second invalid response produces an HTTP 503 without advancing the conversation. Python validates extracted fields, resolves the timezone, requests clarification for ambiguous times, and controls confirmation. The draft UUID serves as the SQL booking's primary key.
 
 ## Run the tests and static checks
+
+The `dev` dependency group and tool settings are defined in `pyproject.toml`. Ruff checks imports, common Python errors, and formatting. Mypy checks the application and service scripts.
 
 ```powershell
 .\.venv\Scripts\python.exe -m ruff check .
@@ -115,7 +155,9 @@ $env:TEST_QDRANT_URL = 'http://127.0.0.1:6333'
 .\.venv\Scripts\python.exe -m pytest -q -rs
 ```
 
-With all three service URLs set, the suite also runs the reviewer walkthrough with scripted model responses and verifies that repeated confirmation leaves one SQL row. The test cleans up its schema, collection, and session.
+With all three service URLs set, the suite also runs the reviewer walkthrough with scripted model responses and verifies that repeated confirmation leaves one SQL row. The test cleans up its schema, collection, and session. The suite includes a regression check for recovery from incorrectly structured booking JSON.
+
+The latest local verification produced 99 passing tests and one skipped live-provider test. Ruff linting and formatting checks passed, and Mypy reported zero errors.
 
 To repeat the walkthrough over HTTP with real models, start the API against a disposable stack and run the commands below. This opt-in test makes provider requests and creates one synthetic document, chat session, and confirmed booking through the two public endpoints.
 
