@@ -7,9 +7,17 @@ Upload a guide, ask follow-up questions with document citations, and book an int
 | `POST /api/documents/ingest` | Multipart `file` and optional chunk settings | Document UUID, strategy, chunk count, and `indexed` status |
 | `POST /api/chat` | JSON with `session_id` and `message` | Answer, cited sources, and booking status when applicable |
 
-## Run locally
+## Quick start
 
-You need Python 3.11 or later, Docker Compose, and an OpenAI-compatible model provider. The provider must support batched float embeddings at `/embeddings` and JSON-object responses at `/chat/completions`. The API runs on the host. Compose runs PostgreSQL, Redis, and Qdrant.
+### 1. Prerequisites
+
+- Python 3.11 or later.
+- Docker with Docker Compose v2. Start Docker Desktop if using Windows.
+- An OpenAI-compatible model provider with access to an embedding model and a chat model. The provider must support batched float embeddings at `/embeddings` and JSON-object responses at `/chat/completions`.
+
+Open a terminal in the repository root after cloning or downloading the project. Verify the prerequisites with `python --version`, `docker --version`, and `docker compose version`. The API runs on the host, while Compose runs PostgreSQL, Redis, and Qdrant.
+
+### 2. Create the environment and install dependencies
 
 Run these PowerShell commands from the repository root to create a virtual environment and install the application, test suite, and developer tools (Ruff and Mypy).
 
@@ -19,7 +27,17 @@ python -m venv .venv
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-On macOS or Linux, use `python3 -m venv .venv`, `.venv/bin/python -m pip install -e ".[test,dev]"`, and `test -f .env || cp .env.example .env`. Use `.venv/bin/python` for the remaining Python commands.
+On macOS or Linux, run the following instead.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e ".[test,dev]"
+test -f .env || cp .env.example .env
+```
+
+Use `.venv/bin/python` in place of `.\.venv\Scripts\python.exe` for subsequent Python commands on macOS or Linux.
+
+### 3. Configure the application
 
 Set these values in your local `.env`. The example file also lists the service URLs and retrieval settings. [Environment template](.env.example)
 
@@ -31,18 +49,43 @@ Set these values in your local `.env`. The example file also lists the service U
 | `EMBEDDING_MODEL` | An embedding model ID supported by the provider. Ingestion and search share it. |
 | `CHAT_MODEL` | A chat model ID on the same provider that supports JSON output. |
 
+Keep the default local service URLs and ports for the standard Compose setup. Replace all placeholder values with your own configuration and save the file before continuing.
+
+### 4. Start the storage services and initialize the database
+
 ```powershell
 docker compose up -d --wait
+docker compose ps
 .\.venv\Scripts\python.exe -m scripts.check_services
 .\.venv\Scripts\python.exe -m app.db.database
+```
+
+The last two commands should produce the following output.
+
+```text
+PostgreSQL: ready
+Redis: ready
+Qdrant: ready
+Document and interview booking tables are ready.
+```
+
+The database command creates the tables and can be rerun. On an existing installation it also converts stored interview schedules into separate date and time columns, preserving the previously reviewed local values.
+
+### 5. Start the FastAPI server
+
+```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-The service check should report all three services ready. The database command creates the tables and can be rerun. On an existing installation it also converts stored interview schedules into separate date and time columns, preserving the previously reviewed local values. Use the interactive request forms at [Swagger UI](http://127.0.0.1:8000/docs). To stop, press Ctrl+C in the API terminal and run `docker compose down`. The named volumes retain your data.
+Keep this terminal running. Open [Swagger UI](http://127.0.0.1:8000/docs) to explore the two task endpoints and submit requests interactively. The [OpenAPI specification](http://127.0.0.1:8000/openapi.json) is also available.
 
-## Try both endpoints
+## Demonstrate the application
 
-In a second PowerShell terminal, send a small UTF-8 text file as multipart data. You can also upload an unencrypted PDF with selectable text.
+The following walkthrough exercises ingestion, grounded answers, conversational memory, and confirmed interview booking. Use a second PowerShell terminal from the repository root, with the server still running.
+
+### 1. Upload a document
+
+Send a sample guide as multipart data. You can also upload an unencrypted PDF with selectable text.
 
 ```powershell
 $base = 'http://127.0.0.1:8000'
@@ -57,6 +100,8 @@ The example produces one chunk and returns a document UUID.
 ```
 
 `fixed_size` (default) splits text into character windows. `paragraph` packs whole paragraphs and uses overlapping windows inside oversized paragraphs. Optional multipart fields `chunk_size` and `overlap` default to `1000` and `200`. Set overlap to a nonnegative value smaller than chunk size. Retrying the same filename, contents, and settings against the same collection reuses the document ID.
+
+### 2. Ask a document question and a follow-up
 
 Use the same session ID for each follow-up. This helper sends a JSON request and prints nested source details.
 
@@ -73,6 +118,26 @@ Send-Chat 'Which room is it in?'
 
 With the sample guide, the follow-up should answer **Room 27** and cite the upload. The exact wording varies by model. Each source includes the document UUID, filename, and zero-based chunk index. Insufficient evidence produces an empty source list.
 
+Example follow-up response (the UUID will match your upload).
+
+```json
+{
+  "answer": "The Pinewood orientation takes place in Room 27.",
+  "sources": [
+    {
+      "document_id": "b8ca7f1f-83ed-58c6-ad70-e709207c03a8",
+      "filename": "guide.txt",
+      "chunk_index": 0
+    }
+  ],
+  "booking_status": null
+}
+```
+
+### 3. Book an interview in the same conversation
+
+The interview requires the candidate's name, email, date, and time. Use a future date and specify AM/PM or a 24-hour time.
+
 ```powershell
 $day = (Get-Date).AddDays(30).ToString('yyyy-MM-dd')
 Send-Chat "I'd like to book an interview. My name is Rowan Example and my email is rowan@example.org."
@@ -84,9 +149,39 @@ Look for `collecting`, followed by `awaiting_confirmation` and a review containi
 ```powershell
 Send-Chat 'Change the interview time to 5 PM.'
 Send-Chat 'confirm'
+Send-Chat 'confirm'
 ```
 
-`confirm` saves the reviewed booking in PostgreSQL and returns `confirmed`. Repeating it reuses the booking. To abandon a pending draft, reply `cancel` before confirmation.
+`confirm` saves the reviewed booking in PostgreSQL and returns `confirmed`. Repeating it reuses the booking. The date and time are saved in separate columns, with the time stored as `17:00:00` in this example. To abandon a pending draft, reply `cancel` before confirmation.
+
+### 4. Verify the saved booking
+
+With the standard Compose database user and database name, run the following read-only query in the same demo terminal.
+
+```powershell
+docker compose exec -T postgres psql -U rag -d rag -c "SELECT candidate_name, candidate_email, interview_date, interview_time FROM interview_bookings WHERE session_id = '$session';"
+```
+
+Expect one row for Rowan Example with the selected date and corrected time, even after the second confirmation.
+
+### Alternative demonstration in Swagger UI
+
+This works on Windows, macOS, and Linux without the PowerShell demo commands.
+
+1. Create a UTF-8 file named `guide.txt` containing this text. `Pinewood orientation starts at 9 AM. Pinewood orientation takes place in Room 27.`
+2. Open [Swagger UI](http://127.0.0.1:8000/docs), expand `POST /api/documents/ingest`, click **Try it out**, upload the file, select `paragraph`, and click **Execute**. Check the HTTP 200 response and `indexed` status.
+3. Expand `POST /api/chat` and click **Try it out**. Submit a JSON body such as `{"session_id":"review-demo-001","message":"When does Pinewood orientation start?"}`.
+4. Reuse that session ID for each message from the walkthrough above, including the follow-up question, interview details with a future date, correction, and confirmation. Inspect the sources and booking status in each response.
+
+## Stop the application
+
+Press Ctrl+C in the server terminal, then run the following command.
+
+```powershell
+docker compose down
+```
+
+The named volumes retain your documents and bookings for the next run.
 
 ## Repository structure
 
@@ -130,7 +225,7 @@ docker-compose.yml           # PostgreSQL, Redis, and Qdrant
 
 - **Ingestion.** The API extracts text with PyPDF or the UTF-8 decoder, embeds batches, and upserts vectors and chunk text into Qdrant. PostgreSQL commits document metadata after vector writes succeed. Each embedding provider/model combination has its own collection. After changing models, ingest the documents for the new collection.
 - **Document answers.** The app rewrites follow-ups into standalone questions before embedding them, searches Qdrant, and checks hits against committed document metadata. The generation prompt treats excerpts as untrusted reference text. Python resolves the model's numbered citations to actual chunks. `RAG_TOP_K` and `RAG_MIN_SCORE` default to 4 excerpts and 0.3 cosine similarity.
-- **Conversation and booking.** Redis holds per-session turns and the pending draft. By default it keeps eight completed turns and renews a 24-hour expiry on each save. The model extracts booking fields into a structured JSON response. If validation fails, the app retries once with the expected JSON schema. A second invalid response produces an HTTP 503 without advancing the conversation. Python validates extracted fields, requests AM/PM or a 24-hour time when needed, and controls confirmation. The draft UUID serves as the SQL booking's primary key. PostgreSQL stores the interview date and time separately, exactly as reviewed. Relative dates and past-time checks use the server?s local clock.
+- **Conversation and booking.** Redis holds per-session turns and the pending draft. By default it keeps eight completed turns and renews a 24-hour expiry on each save. The model extracts booking fields into a structured JSON response. If validation fails, the app retries once with the expected JSON schema. A second invalid response produces an HTTP 503 without advancing the conversation. Python validates extracted fields, requests AM/PM or a 24-hour time when needed, and controls confirmation. The draft UUID serves as the SQL booking's primary key. PostgreSQL stores the interview date and time separately, exactly as reviewed. Relative dates and past-time checks use the server's local clock.
 
 ## Run the tests and static checks
 
