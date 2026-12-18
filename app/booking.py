@@ -1,6 +1,6 @@
 import re
 import unicodedata
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -91,14 +91,18 @@ def validate_draft(draft: BookingDraft, now: datetime) -> BookingReview:
         ) from None
     if not draft.interview_date:
         raise ValueError("What date would you like for your interview?")
+    reference = (
+        draft.date_provided_at.astimezone(zone[1] if zone else UTC).date()
+        if draft.date_provided_at
+        else None
+    )
+    day = booking_date(draft.interview_date, reference)
+    if day < (now - timedelta(hours=14)).date():
+        raise ValueError("That date has passed. What future date works for you?")
     if not draft.interview_time:
         raise ValueError("What time would you like for your interview?")
     assert zone is not None
     zone_name, tz = zone
-    reference = (
-        draft.date_provided_at.astimezone(tz).date() if draft.date_provided_at else None
-    )
-    day = booking_date(draft.interview_date, reference)
     try:
         scheduled = local_instant(day, booking_time(draft.interview_time), tz)
     except OverflowError:
